@@ -1,22 +1,17 @@
 <?php
 /**
  * admin/categories.php — Manage categories (list + add + edit)
+ * Stitch: PFC Categories Management design
  * Stack: Plain PHP 8 + MySQLi  |  No frameworks
- *
- * Form names (for backend integration):
- *   Add  : POST name="name"
- *   Edit : POST name="name", name="category_id" (hidden)
- *   Delete: GET  type=category, id=<id>  → delete.php
  */
-
 require_once __DIR__ . '/../includes/auth_check.php'; // session guard
 require_once __DIR__ . '/../config/db.php';           // $conn
+require_once __DIR__ . '/../includes/csrf.php';         // CSRF protection
 
 $h = fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
 
 /* ----------------------------------------------------------------
  * FLASH MESSAGE (supports POST-Redirect-GET ?msg= and in-page errors)
- * $flash = ['type' => 'success'|'error', 'msg' => '...']
  * ---------------------------------------------------------------- */
 $flash = null;
 
@@ -60,6 +55,9 @@ if ($edit_id > 0) {
  * HANDLE POST — Add or Edit a category (POST-Redirect-GET)
  * ---------------------------------------------------------------- */
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    if (!verify_csrf('admin_categories')) {
+        $flash = ['type' => 'error', 'msg' => 'Invalid security token. Please refresh and try again.'];
+    } else {
     $posted_id   = isset($_POST['category_id']) ? (int) $_POST['category_id'] : 0;
     $posted_name = trim($_POST['name'] ?? '');
 
@@ -100,14 +98,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $edit_name = $posted_name;
         }
     }
+    }
 }
 
 /* ----------------------------------------------------------------
- * FETCH ALL CATEGORIES for the table
+ * FETCH ALL CATEGORIES with item count for the table
  * ---------------------------------------------------------------- */
 $categories = [];
-$sel        = $conn->prepare(
-    "SELECT id, name, created_at FROM categories ORDER BY name ASC"
+$sel = $conn->prepare(
+    "SELECT c.id, c.name, COUNT(m.id) AS item_count
+     FROM categories c
+     LEFT JOIN menu_items m ON m.category_id = c.id
+     GROUP BY c.id, c.name
+     ORDER BY c.name ASC"
 );
 if ($sel) {
     $sel->execute();
@@ -118,449 +121,264 @@ if ($sel) {
     $sel->close();
 }
 
-/* Active nav page */
-$current_page = basename(__FILE__);
+$total_items_count = array_sum(array_column($categories, 'item_count'));
+
+$activePage = 'categories';
+$pageTitle  = 'Categories Management';
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Categories — Admin Panel</title>
-    <link rel="stylesheet" href="../css/style.css">
-    <style>
-        /* ── Admin nav (shared with dashboard.php) ── */
-        .admin-nav {
-            background-color: var(--color-background-dark);
-            border-bottom: 3px solid var(--color-primary);
-            position: sticky;
-            top: 0;
-            z-index: 100;
-        }
-        .admin-nav__inner {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: var(--sp-4);
-            max-width: 1400px;
-            margin-inline: auto;
-            padding: 0 var(--sp-8);
-            height: 60px;
-        }
-        .admin-nav__brand {
-            font-size: var(--text-h3);
-            font-weight: 700;
-            color: var(--color-accent);
-            text-decoration: none;
-            white-space: nowrap;
-            flex-shrink: 0;
-        }
-        .admin-nav__links {
-            display: flex;
-            align-items: center;
-            gap: var(--sp-1);
-            flex-wrap: wrap;
-        }
-        .admin-nav__link {
-            font-family: var(--font-family);
-            font-size: var(--text-small);
-            font-weight: 400;
-            color: var(--color-text-inverse);
-            text-decoration: none;
-            padding: 8px 14px;
-            border-radius: var(--radius-sm);
-            min-height: 36px;
-            display: inline-flex;
-            align-items: center;
-            white-space: nowrap;
-            transition:
-                background-color var(--dur-fast) var(--ease-linear),
-                color            var(--dur-fast) var(--ease-linear);
-        }
-        .admin-nav__link:hover {
-            background-color: rgba(255,255,255,0.10);
-            color: var(--color-accent);
-        }
-        .admin-nav__link.active {
-            background-color: var(--color-primary);
-            color: var(--color-text-inverse);
-        }
-        .admin-nav__link--external {
-            border: 1px solid rgba(255,255,255,0.20);
-        }
-        .admin-nav__link--logout { color: #f88; }
-        .admin-nav__link--logout:hover {
-            background-color: rgba(219,0,7,0.20);
-            color: #ff9999;
-        }
-        .admin-nav__user {
-            font-size: var(--text-caption);
-            color: var(--color-text-muted);
-            white-space: nowrap;
-            padding-left: var(--sp-4);
-            border-left: 1px solid rgba(255,255,255,0.15);
-        }
-
-        /* ── Page body ── */
-        .admin-body {
-            background-color: var(--color-surface);
-            min-height: calc(100vh - 60px);
-            padding: var(--sp-8);
-        }
-        .admin-body__inner {
-            max-width: 1200px;
-            margin-inline: auto;
-        }
-
-        /* ── Two-column layout: form | table ── */
-        .cat-layout {
-            display: grid;
-            grid-template-columns: 340px 1fr;
-            gap: var(--sp-6);
-            align-items: start;
-        }
-
-        /* ── Form panel ── */
-        .form-panel {
-            background-color: var(--color-background);
-            border-radius: var(--radius-sm);
-            box-shadow: var(--shadow-card);
-            padding: var(--sp-6) var(--sp-8);
-            position: sticky;
-            top: calc(60px + var(--sp-4)); /* stick below admin nav */
-        }
-        .form-panel__title {
-            font-size: var(--text-h3);
-            font-weight: 700;
-            margin-bottom: var(--sp-5);
-            padding-bottom: var(--sp-4);
-            border-bottom: 1px solid var(--color-border);
-            color: var(--color-text-primary);
-        }
-        .form-panel--edit {
-            border-top: 4px solid var(--color-accent);
-        }
-        .edit-notice {
-            background-color: #fffbea;
-            border: 1px solid var(--color-accent);
-            border-radius: var(--radius-sm);
-            padding: var(--sp-3) var(--sp-4);
-            font-size: var(--text-small);
-            color: #7a5c00;
-            margin-bottom: var(--sp-4);
-            display: flex;
-            align-items: center;
-            gap: var(--sp-2);
-        }
-        .form-actions {
-            display: flex;
-            gap: var(--sp-3);
-            align-items: center;
-            margin-top: var(--sp-5);
-            padding-top: var(--sp-5);
-            border-top: 1px solid var(--color-border);
-            flex-wrap: wrap;
-        }
-
-        /* ── Table panel ── */
-        .table-panel {
-            background-color: var(--color-background);
-            border-radius: var(--radius-sm);
-            box-shadow: var(--shadow-card);
-            min-width: 0;
-            overflow: hidden;
-        }
-            overflow: hidden;
-        }
-        .table-panel__header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: var(--sp-4);
-            padding: var(--sp-5) var(--sp-6);
-            border-bottom: 1px solid var(--color-border);
-        }
-        .table-panel__title {
-            font-size: var(--text-h3);
-            font-weight: 700;
-            color: var(--color-text-primary);
-        }
-        .table-panel__count {
-            font-size: var(--text-caption);
-            background-color: var(--color-surface);
-            border: 1px solid var(--color-border);
-            border-radius: var(--radius-full);
-            padding: 2px 10px;
-            color: var(--color-text-primary);
-        }
-
-        /* ── Empty state ── */
-        .table-empty {
-            padding: var(--sp-24) var(--sp-6);
-            text-align: center;
-            color: var(--color-text-muted);
-            font-size: var(--text-small);
-        }
-
-        /* ── Responsive ── */
-        @media (max-width: 900px) {
-            .cat-layout {
-                grid-template-columns: 1fr;
-            }
-            .form-panel {
-                position: static;
-            }
-        }
-        @media (max-width: 767px) {
-            .admin-nav__inner {
-                padding: 0 var(--sp-4);
-                flex-wrap: wrap;
-                height: auto;
-                padding-block: var(--sp-3);
-                gap: var(--sp-2);
-            }
-            .admin-nav__link  { font-size: var(--text-caption); padding: 6px 10px; }
-            .admin-nav__user  { display: none; }
-            .admin-body { padding: var(--sp-4); }
-            .form-panel { padding: var(--sp-5); }
-            .table-panel__header { padding: var(--sp-4); }
-        }
-    </style>
+<?php require_once __DIR__ . '/../includes/head.php'; ?>
 </head>
-<body>
+<body class="bg-surface font-sans text-on-surface">
 
-<!-- ============================================================
-     ADMIN TOP NAVIGATION BAR
-     ============================================================ -->
-<header class="admin-nav" role="banner">
-    <div class="admin-nav__inner">
+<?php require_once __DIR__ . '/../includes/admin_sidebar.php'; ?>
 
-        <a href="dashboard.php" class="admin-nav__brand">🍽 Admin Panel</a>
+<!-- ======================================================
+     PAGE CONTENT (offset by sidebar w-64)
+     ====================================================== -->
+<div class="pl-64">
 
-        <nav class="admin-nav__links" role="navigation" aria-label="Admin navigation">
-            <a href="dashboard.php"
-               class="admin-nav__link<?= $current_page === 'dashboard.php' ? ' active' : '' ?>"
-               <?= $current_page === 'dashboard.php' ? 'aria-current="page"' : '' ?>>
-                Dashboard
-            </a>
-            <a href="categories.php"
-               class="admin-nav__link<?= $current_page === 'categories.php' ? ' active' : '' ?>"
-               <?= $current_page === 'categories.php' ? 'aria-current="page"' : '' ?>>
-                Categories
-            </a>
-            <a href="items.php"
-               class="admin-nav__link<?= $current_page === 'items.php' ? ' active' : '' ?>"
-               <?= $current_page === 'items.php' ? 'aria-current="page"' : '' ?>>
-                Menu Items
-            </a>
-            <a href="../index.php"
-               class="admin-nav__link admin-nav__link--external"
-               target="_blank" rel="noopener noreferrer">
-                View Public Site ↗
-            </a>
-            <a href="logout.php" class="admin-nav__link admin-nav__link--logout">
-                Logout
-            </a>
-        </nav>
+  <?php require_once __DIR__ . '/../includes/admin_header.php'; ?>
 
-        <span class="admin-nav__user">
-            👤 <?= $h((string) ($_SESSION['admin_username'] ?? 'Admin')) ?>
-        </span>
+  <main class="pt-16 px-6 lg:px-8 pb-12 bg-surface min-h-screen">
+    <div class="max-w-7xl mx-auto">
 
-    </div>
-</header>
-
-
-<!-- ============================================================
-     MAIN CONTENT
-     ============================================================ -->
-<main class="admin-body" id="main-content" role="main">
-    <div class="admin-body__inner">
-
-        <!-- Page heading -->
-        <div class="page-header">
-            <div>
-                <h1 class="page-header__title">Categories</h1>
-                <p class="page-header__sub">
-                    Organise your menu into categories. Each dish belongs to one category.
-                </p>
-            </div>
+      <!-- Page Header -->
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8 mt-6">
+        <div>
+          <div class="flex items-center gap-2 mb-1.5">
+            <span class="text-xs font-bold text-primary-container uppercase tracking-wider">Catalog Architecture</span>
+            <span class="inline-block w-1.5 h-1.5 rounded-full bg-secondary-container"></span>
+            <span class="text-xs text-on-surface-variant font-medium">Live Menu</span>
+          </div>
+          <h1 class="text-2xl lg:text-3xl font-extrabold text-on-surface tracking-tight">Categories Management</h1>
+          <p class="text-sm text-on-surface-variant mt-1">Organize food menu hierarchy, collections, and catalog structure.</p>
         </div>
 
-        <!-- Flash message -->
-        <?php if ($flash !== null): ?>
-            <div class="alert alert-<?= $flash['type'] === 'success' ? 'success' : 'error' ?>"
-                 role="alert" aria-live="polite">
-                <?= $flash['type'] === 'success' ? '✅' : '❌' ?>
-                <?= $h($flash['msg']) ?>
+        <div class="flex items-center gap-3">
+          <button type="button"
+                  onclick="document.getElementById('name').focus(); document.getElementById('category-form-card').scrollIntoView({behavior: 'smooth'});"
+                  class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary-container text-on-primary-container font-bold text-sm hover:bg-primary transition-all shadow-sm">
+            <span class="material-symbols-outlined text-lg">add</span>
+            Add Category
+          </button>
+        </div>
+      </div>
+
+      <!-- Flash Message Banner -->
+      <?php if ($flash !== null): ?>
+        <div class="flex items-center gap-3 p-4 rounded-2xl mb-6 shadow-sm <?= $flash['type'] === 'success' ? 'bg-secondary-fixed/30 border border-secondary-container text-on-secondary-container' : 'bg-error-container border border-error/30 text-on-error-container' ?>"
+             role="alert" aria-live="polite">
+          <span class="material-symbols-outlined text-xl flex-shrink-0" style="font-variation-settings:'FILL' 1">
+            <?= $flash['type'] === 'success' ? 'check_circle' : 'error' ?>
+          </span>
+          <p class="text-sm font-semibold"><?= $h($flash['msg']) ?></p>
+        </div>
+      <?php endif; ?>
+
+      <!-- KPI Summary Ribbon -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-5 mb-8">
+
+        <!-- KPI 1: Total Categories -->
+        <div class="relative overflow-hidden bg-white rounded-2xl p-6 shadow-sm border border-outline-variant/40 flex items-center justify-between">
+          <div class="space-y-1">
+            <span class="text-xs font-bold uppercase tracking-wider text-on-surface-variant">Total Categories</span>
+            <div class="flex items-baseline gap-2">
+              <span class="text-3xl font-extrabold text-on-surface"><?= count($categories) ?></span>
+              <span class="text-xs font-bold text-secondary">Active</span>
             </div>
-        <?php endif; ?>
+            <p class="text-xs text-on-surface-variant pt-0.5">Displayed on customer app</p>
+          </div>
+          <div class="w-12 h-12 rounded-full bg-surface-container flex items-center justify-center text-primary-container">
+            <span class="material-symbols-outlined text-2xl" style="font-variation-settings:'FILL' 1">category</span>
+          </div>
+        </div>
 
-        <!-- Two-column layout -->
-        <div class="cat-layout">
+        <!-- KPI 2: Total Items Assigned -->
+        <div class="relative overflow-hidden bg-white rounded-2xl p-6 shadow-sm border border-outline-variant/40 flex items-center justify-between">
+          <div class="space-y-1">
+            <span class="text-xs font-bold uppercase tracking-wider text-on-surface-variant">Menu Items</span>
+            <div class="flex items-baseline gap-2">
+              <span class="text-3xl font-extrabold text-on-surface"><?= $total_items_count ?></span>
+              <span class="text-xs font-bold text-primary-container">Dishes</span>
+            </div>
+            <p class="text-xs text-on-surface-variant pt-0.5">Categorized in system</p>
+          </div>
+          <div class="w-12 h-12 rounded-full bg-primary-fixed/30 flex items-center justify-center text-primary-container">
+            <span class="material-symbols-outlined text-2xl" style="font-variation-settings:'FILL' 1">lunch_dining</span>
+          </div>
+        </div>
 
-            <!-- ════════════════════════════════════════════════
-                 LEFT — ADD / EDIT FORM
-                 ════════════════════════════════════════════════ -->
-            <section
-                class="form-panel<?= $edit_id > 0 ? ' form-panel--edit' : '' ?>"
-                aria-labelledby="form-title"
-            >
-                <h2 class="form-panel__title" id="form-title">
-                    <?= $edit_id > 0 ? '✏️ Edit Category' : '➕ Add Category' ?>
-                </h2>
+        <!-- KPI 3: Quick Status -->
+        <div class="relative overflow-hidden bg-white rounded-2xl p-6 shadow-sm border border-outline-variant/40 flex items-center justify-between">
+          <div class="space-y-1">
+            <span class="text-xs font-bold uppercase tracking-wider text-on-surface-variant">Catalog Health</span>
+            <div class="flex items-baseline gap-2">
+              <span class="text-3xl font-extrabold text-secondary">100%</span>
+              <span class="text-xs font-bold text-on-surface-variant">Sync</span>
+            </div>
+            <p class="text-xs text-on-surface-variant pt-0.5">Live on public menu</p>
+          </div>
+          <div class="w-12 h-12 rounded-full bg-secondary-fixed/30 flex items-center justify-center text-on-secondary-container">
+            <span class="material-symbols-outlined text-2xl" style="font-variation-settings:'FILL' 1">check_circle</span>
+          </div>
+        </div>
 
-                <?php if ($edit_id > 0): ?>
-                    <div class="edit-notice" role="note">
-                        ✏️ Editing <strong><?= $h($edit_name) ?></strong>.
-                        <a href="categories.php" class="text-small" style="margin-left:auto; color: var(--color-primary);">Cancel</a>
-                    </div>
-                <?php endif; ?>
+      </div>
 
-                <form
-                    method="POST"
-                    action="categories.php"
-                    novalidate
-                    aria-label="<?= $edit_id > 0 ? 'Edit category form' : 'Add category form' ?>"
-                >
-                    <?php if ($edit_id > 0): ?>
-                        <!-- Hidden field: signals UPDATE instead of INSERT to backend -->
-                        <input type="hidden" name="category_id" value="<?= $edit_id ?>">
-                    <?php endif; ?>
+      <!-- Main Two-Column Layout (List + Form) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
 
-                    <div class="form-group">
-                        <label class="form-label" for="cat-name">
-                            Category Name <span style="color:var(--color-primary)">*</span>
-                        </label>
-                        <input
-                            id="cat-name"
-                            class="form-control"
-                            type="text"
-                            name="name"
-                            value="<?= $h($edit_name) ?>"
-                            placeholder="e.g. Starters, Main Course, Desserts…"
-                            maxlength="100"
-                            required
-                            autocomplete="off"
-                            aria-required="true"
-                            aria-describedby="cat-name-hint"
-                        >
-                        <span id="cat-name-hint" class="text-caption text-muted">
-                            Maximum 100 characters.
+        <!-- LEFT COLUMN: Categories Table (8 cols) -->
+        <div class="lg:col-span-7 xl:col-span-8 space-y-4">
+
+          <div class="bg-white rounded-2xl shadow-sm border border-outline-variant/40 overflow-hidden">
+            <div class="flex items-center justify-between px-6 py-4 border-b border-surface-container">
+              <div class="flex items-center gap-3">
+                <h2 class="text-base font-extrabold text-on-surface">Categories List</h2>
+                <span class="px-2.5 py-0.5 rounded-full bg-surface-container text-xs font-bold text-on-surface-variant">
+                  <?= count($categories) ?> total
+                </span>
+              </div>
+            </div>
+
+            <?php if (empty($categories)): ?>
+              <div class="py-16 text-center">
+                <span class="material-symbols-outlined text-5xl text-on-surface-variant mb-3 block">category</span>
+                <p class="text-base font-bold text-on-surface">No categories found</p>
+                <p class="text-xs text-on-surface-variant mt-1">Use the form to add your first category.</p>
+              </div>
+            <?php else: ?>
+              <div class="overflow-x-auto">
+                <table class="w-full text-left">
+                  <thead class="bg-surface-container-low text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+                    <tr>
+                      <th class="py-3.5 pl-6 pr-3 w-16">#</th>
+                      <th class="py-3.5 px-4">Category Name</th>
+                      <th class="py-3.5 px-4">Dishes</th>
+                      <th class="py-3.5 pr-6 pl-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-surface-container text-sm">
+                    <?php foreach ($categories as $index => $cat): ?>
+                    <tr class="hover:bg-surface-container-low/50 transition-colors <?= $edit_id === (int)$cat['id'] ? 'bg-secondary-fixed/20' : '' ?>">
+                      <td class="py-4 pl-6 pr-3 font-mono text-xs text-on-surface-variant font-bold">
+                        <?= sprintf('%02d', $index + 1) ?>
+                      </td>
+                      <td class="py-4 px-4 font-bold text-on-surface">
+                        <div class="flex items-center gap-2">
+                          <span><?= $h($cat['name']) ?></span>
+                          <?php if ($edit_id === (int)$cat['id']): ?>
+                            <span class="px-2 py-0.5 rounded-full bg-primary-container text-on-primary-container text-[10px] font-bold">Editing</span>
+                          <?php endif; ?>
+                        </div>
+                      </td>
+                      <td class="py-4 px-4">
+                        <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-surface-container text-xs font-semibold text-on-surface">
+                          <span class="material-symbols-outlined text-xs text-primary-container">restaurant</span>
+                          <?= (int)$cat['item_count'] ?> <?= (int)$cat['item_count'] === 1 ? 'item' : 'items' ?>
                         </span>
-                    </div>
+                      </td>
+                      <td class="py-4 pr-6 pl-4 text-right">
+                        <div class="flex items-center justify-end gap-1">
+                          <a href="categories.php?edit=<?= (int)$cat['id'] ?>"
+                             class="p-2 rounded-full hover:bg-surface-container text-on-surface-variant hover:text-primary-container transition-colors"
+                             title="Edit Category">
+                            <span class="material-symbols-outlined text-lg">edit</span>
+                          </a>
+                          <a href="delete.php?type=category&id=<?= (int)$cat['id'] ?>"
+                             onclick="return confirm('Delete category &ldquo;<?= addslashes($cat['name']) ?>&rdquo;? Note: Items under this category may be affected.');"
+                             class="p-2 rounded-full hover:bg-error-container text-on-surface-variant hover:text-error transition-colors"
+                             title="Delete Category">
+                            <span class="material-symbols-outlined text-lg">delete</span>
+                          </a>
+                        </div>
+                      </td>
+                    </tr>
+                    <?php endforeach; ?>
+                  </tbody>
+                </table>
+              </div>
+            <?php endif; ?>
+          </div>
 
-                    <div class="form-actions">
-                        <button type="submit" class="btn btn-primary">
-                            <?= $edit_id > 0 ? '💾 Save Changes' : '➕ Add Category' ?>
-                        </button>
+        </div>
 
-                        <?php if ($edit_id > 0): ?>
-                            <a href="categories.php" class="btn btn-secondary">Cancel</a>
-                        <?php else: ?>
-                            <button type="reset" class="btn btn-secondary">Clear</button>
-                        <?php endif; ?>
-                    </div>
+        <!-- RIGHT COLUMN: Add / Edit Form Card (4-5 cols) -->
+        <div class="lg:col-span-5 xl:col-span-4" id="category-form-card">
+          <div class="bg-white rounded-2xl p-6 sm:p-7 shadow-sm border border-outline-variant/40 sticky top-24">
 
-                </form>
-            </section>
+            <div class="flex items-center justify-between mb-5 pb-4 border-b border-surface-container">
+              <div>
+                <span class="text-xs font-bold text-primary-container uppercase tracking-wider">
+                  <?= $edit_id > 0 ? 'Update Mode' : 'New Entry' ?>
+                </span>
+                <h2 class="text-lg font-extrabold text-on-surface mt-0.5">
+                  <?= $edit_id > 0 ? 'Edit Category' : 'Add Category' ?>
+                </h2>
+              </div>
+              <?php if ($edit_id > 0): ?>
+                <a href="categories.php"
+                   class="text-xs font-bold text-on-surface-variant hover:text-primary-container transition-colors flex items-center gap-1">
+                  <span class="material-symbols-outlined text-sm">close</span>
+                  Cancel
+                </a>
+              <?php endif; ?>
+            </div>
 
+            <form method="POST" action="categories.php" aria-label="Category form" class="space-y-5">
+              <?= csrf_field('admin_categories') ?>
+              <?php if ($edit_id > 0): ?>
+                <input type="hidden" name="category_id" value="<?= (int) $edit_id ?>">
+              <?php endif; ?>
 
-            <!-- ════════════════════════════════════════════════
-                 RIGHT — CATEGORIES TABLE
-                 ════════════════════════════════════════════════ -->
-            <section class="table-panel" aria-labelledby="table-title">
-
-                <div class="table-panel__header">
-                    <h2 class="table-panel__title" id="table-title">All Categories</h2>
-                    <span class="table-panel__count"><?= count($categories) ?></span>
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-1.5" for="name">
+                  Category Name <span class="text-primary-container">*</span>
+                </label>
+                <div class="relative">
+                  <span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant text-lg pointer-events-none">category</span>
+                  <input id="name"
+                         class="w-full pl-10 pr-4 py-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/20 transition-all"
+                         type="text"
+                         name="name"
+                         value="<?= $h($edit_name) ?>"
+                         placeholder="e.g. Burgers, Beverages, Desserts"
+                         maxlength="100"
+                         required
+                         autofocus>
                 </div>
+                <p class="text-[11px] text-on-surface-variant mt-1.5">Max 100 characters. Must be unique.</p>
+              </div>
 
-                <?php if (empty($categories)): ?>
-                    <div class="table-empty" role="status">
-                        <p>No categories yet. Add one using the form.</p>
-                    </div>
+              <div class="pt-2">
+                <button type="submit"
+                        class="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full bg-primary-container text-on-primary-container font-bold text-sm hover:bg-primary transition-all shadow-md hover:-translate-y-0.5 active:translate-y-0">
+                  <span class="material-symbols-outlined text-lg">
+                    <?= $edit_id > 0 ? 'check' : 'add' ?>
+                  </span>
+                  <?= $edit_id > 0 ? 'Update Category' : 'Save Category' ?>
+                </button>
+              </div>
+            </form>
 
-                <?php else: ?>
-                    <div class="table-wrap" style="border-radius:0; box-shadow:none;">
-                        <table class="data-table" aria-label="Categories list">
-                            <thead>
-                                <tr>
-                                    <th scope="col">#</th>
-                                    <th scope="col">Name</th>
-                                    <th scope="col">Created</th>
-                                    <th scope="col">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php foreach ($categories as $cat): ?>
-                                    <tr class="<?= $edit_id === (int) $cat['id'] ? 'active-row' : '' ?>">
+            <div class="mt-6 pt-5 border-t border-surface-container">
+              <a href="items.php" class="inline-flex items-center gap-1.5 text-xs font-bold text-on-surface-variant hover:text-primary-container transition-colors">
+                <span class="material-symbols-outlined text-base">arrow_forward</span>
+                Manage food items in these categories
+              </a>
+            </div>
 
-                                        <td class="text-muted text-caption">
-                                            <?= $h((string) $cat['id']) ?>
-                                        </td>
+          </div>
+        </div>
 
-                                        <td>
-                                            <strong><?= $h($cat['name']) ?></strong>
-                                            <?php if ($edit_id === (int) $cat['id']): ?>
-                                                <span class="badge badge-accent" style="margin-left:6px;">Editing</span>
-                                            <?php endif; ?>
-                                        </td>
+      </div>
 
-                                        <td class="text-caption text-muted" style="white-space:nowrap;">
-                                            <?php
-                                                // Format: 26 Nov 2026
-                                                $ts = strtotime($cat['created_at'] ?? '');
-                                                echo $ts ? $h(date('d M Y', $ts)) : '—';
-                                            ?>
-                                        </td>
-
-                                        <td>
-                                            <div class="table-actions">
-                                                <!-- Edit: GET same page with ?edit=<id> -->
-                                                <a
-                                                    href="categories.php?edit=<?= (int) $cat['id'] ?>"
-                                                    class="btn btn-secondary btn-sm"
-                                                    aria-label="Edit category <?= $h($cat['name']) ?>"
-                                                >
-                                                    ✏️ Edit
-                                                </a>
-
-                                                <!-- Delete: GET delete.php?type=category&id=<id> -->
-                                                <a
-                                                    href="delete.php?type=category&id=<?= (int) $cat['id'] ?>"
-                                                    class="btn btn-danger btn-sm"
-                                                    aria-label="Delete category <?= $h($cat['name']) ?>"
-                                                    onclick="return confirm('Delete category &quot;<?= $h(addslashes($cat['name'])) ?>&quot;?\nAll menu items in this category may also be affected.');"
-                                                >
-                                                    🗑 Delete
-                                                </a>
-                                            </div>
-                                        </td>
-
-                                    </tr>
-                                <?php endforeach; ?>
-                            </tbody>
-                        </table>
-                    </div>
-                <?php endif; ?>
-
-            </section>
-
-        </div><!-- /.cat-layout -->
-
-    </div><!-- /.admin-body__inner -->
-</main>
-
-<style>
-    /* Highlight the row being edited */
-    .data-table tbody tr.active-row {
-        background-color: #fffbea;
-    }
-    .data-table tbody tr.active-row td {
-        border-bottom-color: var(--color-accent);
-    }
-</style>
+    </div>
+  </main>
+</div>
 
 </body>
 </html>

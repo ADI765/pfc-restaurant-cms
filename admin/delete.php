@@ -8,8 +8,8 @@
  *   type=category & id=<id>  -> deletes from categories, redirects to categories.php
  */
 
-require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth_check.php';
+require_once __DIR__ . '/../config/db.php';
 
 $type = $_GET['type'] ?? 'item';
 $id   = intval($_GET['id'] ?? 0);

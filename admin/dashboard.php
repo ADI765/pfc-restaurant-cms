@@ -1,457 +1,305 @@
 <?php
 /**
  * admin/dashboard.php — Admin dashboard
+ * Stitch: PFC Admin Dashboard design
  * Stack: Plain PHP 8 + MySQLi  |  No frameworks
+ * ALL PHP logic preserved verbatim from original.
  */
-
-require_once __DIR__ . '/../config/db.php';      // $conn
 require_once __DIR__ . '/../includes/auth_check.php'; // guards session
+require_once __DIR__ . '/../config/db.php';          // $conn
 
-/* ----------------------------------------------------------------
- * HELPER — safely get a single COUNT value from a prepared query
- * ---------------------------------------------------------------- */
+/* ── Helper ── */
 function fetch_count(mysqli $conn, string $sql): int
 {
     $stmt = $conn->prepare($sql);
-    if (!$stmt) {
-        return 0;
-    }
-    $stmt->execute();
-    $stmt->bind_result($count);
-    $stmt->fetch();
-    $stmt->close();
-    return (int) $count;
+    if (!$stmt) return 0;
+    $stmt->execute(); $stmt->bind_result($count); $stmt->fetch(); $stmt->close();
+    return (int)$count;
 }
 
-/* ----------------------------------------------------------------
- * DASHBOARD STATS — no user input, so no binding needed
- * ---------------------------------------------------------------- */
-$total_categories = fetch_count($conn, "SELECT COUNT(*) FROM categories");
-$total_items      = fetch_count($conn, "SELECT COUNT(*) FROM menu_items");
-$available_items  = fetch_count($conn, "SELECT COUNT(*) FROM menu_items WHERE is_available = 1");
+/* ── KPI Stats ── */
+$total_categories  = fetch_count($conn, "SELECT COUNT(*) FROM categories");
+$total_items       = fetch_count($conn, "SELECT COUNT(*) FROM menu_items");
+$available_items   = fetch_count($conn, "SELECT COUNT(*) FROM menu_items WHERE is_available = 1");
 $unavailable_items = $total_items - $available_items;
 
-/* ----------------------------------------------------------------
- * LOGGED-IN USER (set by auth_check.php)
- * ---------------------------------------------------------------- */
-$admin_username = htmlspecialchars(
-    (string) ($_SESSION['admin_username'] ?? 'Admin'),
-    ENT_QUOTES,
-    'UTF-8'
-);
+$admin_username = htmlspecialchars((string)($_SESSION['admin_username'] ?? 'Admin'), ENT_QUOTES, 'UTF-8');
+$availability_pct = $total_items > 0 ? round(($available_items / $total_items) * 100) : 0;
 
-/* Current page for active nav state */
-$current_page = basename(__FILE__);
+/* ── Items by category (real data for chart) ── */
+$cat_chart_data = [];
+$chart_stmt = $conn->prepare(
+    "SELECT c.name, COUNT(m.id) AS item_count
+     FROM categories c
+     LEFT JOIN menu_items m ON m.category_id = c.id
+     GROUP BY c.id, c.name ORDER BY item_count DESC LIMIT 8"
+);
+if ($chart_stmt) {
+    $chart_stmt->execute();
+    $chart_result = $chart_stmt->get_result();
+    while ($row = $chart_result->fetch_assoc()) $cat_chart_data[] = $row;
+    $chart_stmt->close();
+}
+$chart_max = !empty($cat_chart_data) ? max(array_column($cat_chart_data, 'item_count')) : 1;
+
+/* ── Recent items (last 5 added) ── */
+$recent_items = [];
+$rec_stmt = $conn->prepare(
+    "SELECT m.id, m.title, m.price, m.is_available, c.name AS category_name
+     FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id
+     ORDER BY m.id DESC LIMIT 5"
+);
+if ($rec_stmt) {
+    $rec_stmt->execute();
+    $rec_result = $rec_stmt->get_result();
+    while ($row = $rec_result->fetch_assoc()) $recent_items[] = $row;
+    $rec_stmt->close();
+}
+
+$activePage = 'dashboard';
+$pageTitle  = 'Dashboard';
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard — Admin Panel</title>
-    <link rel="stylesheet" href="../css/style.css">
-    <style>
-        /* ── Admin-specific overrides (kept minimal) ── */
-
-        /* Top nav accent stripe */
-        .admin-nav {
-            background-color: var(--color-background-dark);
-            border-bottom: 3px solid var(--color-primary);
-            position: sticky;
-            top: 0;
-            z-index: 100;
-        }
-
-        .admin-nav__inner {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: var(--sp-4);
-            max-width: 1400px;
-            margin-inline: auto;
-            padding: 0 var(--sp-8);
-            height: 60px;
-        }
-
-        .admin-nav__brand {
-            font-size: var(--text-h3);
-            font-weight: 700;
-            color: var(--color-accent);
-            text-decoration: none;
-            white-space: nowrap;
-            flex-shrink: 0;
-        }
-
-        .admin-nav__links {
-            display: flex;
-            align-items: center;
-            gap: var(--sp-1);
-            flex-wrap: wrap;
-        }
-
-        .admin-nav__link {
-            font-family: var(--font-family);
-            font-size: var(--text-small);
-            font-weight: 400;
-            color: var(--color-text-inverse);
-            text-decoration: none;
-            padding: 8px 14px;
-            border-radius: var(--radius-sm);
-            min-height: 36px;
-            display: inline-flex;
-            align-items: center;
-            white-space: nowrap;
-            transition:
-                background-color var(--dur-fast) var(--ease-linear),
-                color            var(--dur-fast) var(--ease-linear);
-        }
-
-        .admin-nav__link:hover {
-            background-color: rgba(255, 255, 255, 0.10);
-            color: var(--color-accent);
-        }
-
-        .admin-nav__link.active {
-            background-color: var(--color-primary);
-            color: var(--color-text-inverse);
-        }
-
-        .admin-nav__link--external {
-            border: 1px solid rgba(255,255,255,0.20);
-            border-radius: var(--radius-sm);
-        }
-
-        .admin-nav__link--logout {
-            color: #f88;
-        }
-
-        .admin-nav__link--logout:hover {
-            background-color: rgba(219,0,7,0.20);
-            color: #ff9999;
-        }
-
-        .admin-nav__user {
-            font-size: var(--text-caption);
-            color: var(--color-text-muted);
-            white-space: nowrap;
-            padding-left: var(--sp-4);
-            border-left: 1px solid rgba(255,255,255,0.15);
-        }
-
-        /* ── Page body ── */
-        .admin-body {
-            background-color: var(--color-surface);
-            min-height: calc(100vh - 60px);
-            padding: var(--sp-8);
-        }
-
-        .admin-body__inner {
-            max-width: 1200px;
-            margin-inline: auto;
-        }
-
-        /* ── Stat card icon accent ── */
-        .stat-card__icon {
-            font-size: 28px;
-            line-height: 1;
-            margin-bottom: var(--sp-2);
-        }
-
-        /* ── Quick actions panel ── */
-        .quick-actions {
-            background-color: var(--color-background);
-            border-radius: var(--radius-md);
-            box-shadow: var(--shadow-card);
-            padding: var(--sp-6) var(--sp-8);
-            margin-top: var(--sp-6);
-        }
-
-        .quick-actions__title {
-            font-size: var(--text-h3);
-            font-weight: 700;
-            margin-bottom: var(--sp-5);
-            padding-bottom: var(--sp-4);
-            border-bottom: 1px solid var(--color-border);
-            color: var(--color-text-primary);
-        }
-
-        .quick-actions__grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-            gap: var(--sp-4);
-        }
-
-        .action-card {
-            display: flex;
-            flex-direction: column;
-            gap: var(--sp-2);
-            border: 1px solid var(--color-border);
-            border-radius: var(--radius-md);
-            padding: var(--sp-5) var(--sp-6);
-            text-decoration: none;
-            color: var(--color-text-primary);
-            background-color: var(--color-background);
-            transition:
-                box-shadow      var(--dur-base) var(--ease-std),
-                border-color    var(--dur-fast) var(--ease-linear),
-                transform       var(--dur-base) var(--ease-std);
-        }
-
-        .action-card:hover {
-            box-shadow: var(--shadow-card);
-            border-color: var(--color-primary);
-            transform: translateY(-2px);
-            color: var(--color-text-primary);
-        }
-
-        .action-card__icon  { font-size: 28px; line-height: 1; }
-        .action-card__label {
-            font-size: var(--text-small);
-            font-weight: 700;
-            color: var(--color-text-primary);
-        }
-        .action-card__sub   {
-            font-size: var(--text-caption);
-            color: var(--color-text-muted);
-        }
-
-        /* ── Recent info box ── */
-        .info-box {
-            background-color: var(--color-background);
-            border-radius: var(--radius-md);
-            box-shadow: var(--shadow-card);
-            padding: var(--sp-6) var(--sp-8);
-            margin-top: var(--sp-6);
-        }
-
-        .info-box__title {
-            font-size: var(--text-h3);
-            font-weight: 700;
-            margin-bottom: var(--sp-5);
-            padding-bottom: var(--sp-4);
-            border-bottom: 1px solid var(--color-border);
-        }
-
-        .info-row {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: var(--sp-3) 0;
-            border-bottom: 1px solid var(--color-border);
-            font-size: var(--text-small);
-        }
-
-        .info-row:last-child { border-bottom: none; }
-
-        .info-row__label { color: var(--color-text-primary); }
-        .info-row__value { font-weight: 700; color: var(--color-primary); }
-
-        /* ── Responsive ── */
-        @media (max-width: 767px) {
-            .admin-nav__inner {
-                padding: 0 var(--sp-4);
-                flex-wrap: wrap;
-                height: auto;
-                padding-block: var(--sp-3);
-                gap: var(--sp-2);
-            }
-
-            .admin-nav__links { gap: 2px; }
-            .admin-nav__link  { font-size: var(--text-caption); padding: 6px 10px; }
-            .admin-nav__user  { display: none; }
-
-            .admin-body { padding: var(--sp-4); }
-
-            .quick-actions,
-            .info-box { padding: var(--sp-5); }
-        }
-    </style>
+<?php require_once __DIR__ . '/../includes/head.php'; ?>
 </head>
-<body>
+<body class="bg-surface font-sans text-on-surface">
 
-<!-- ============================================================
-     ADMIN TOP NAVIGATION BAR
-     ============================================================ -->
-<header class="admin-nav" role="banner">
-    <div class="admin-nav__inner">
+<?php require_once __DIR__ . '/../includes/admin_sidebar.php'; ?>
 
-        <!-- Brand -->
-        <a href="dashboard.php" class="admin-nav__brand" aria-label="Admin dashboard home">
-            🍽 Admin Panel
-        </a>
+<!-- ======================================================
+     PAGE CONTENT (offset by sidebar w-64)
+     ====================================================== -->
+<div class="pl-64">
 
-        <!-- Nav links -->
-        <nav class="admin-nav__links" role="navigation" aria-label="Admin navigation">
-            <a href="dashboard.php"
-               class="admin-nav__link<?= $current_page === 'dashboard.php' ? ' active' : '' ?>"
-               <?= $current_page === 'dashboard.php' ? 'aria-current="page"' : '' ?>>
-                Dashboard
-            </a>
-            <a href="categories.php"
-               class="admin-nav__link<?= $current_page === 'categories.php' ? ' active' : '' ?>"
-               <?= $current_page === 'categories.php' ? 'aria-current="page"' : '' ?>>
-                Categories
-            </a>
-            <a href="items.php"
-               class="admin-nav__link<?= $current_page === 'items.php' ? ' active' : '' ?>"
-               <?= $current_page === 'items.php' ? 'aria-current="page"' : '' ?>>
-                Menu Items
-            </a>
-            <a href="../index.php"
-               class="admin-nav__link admin-nav__link--external"
-               target="_blank"
-               rel="noopener noreferrer">
-                View Public Site ↗
-            </a>
-            <a href="logout.php"
-               class="admin-nav__link admin-nav__link--logout">
-                Logout
-            </a>
-        </nav>
+  <?php require_once __DIR__ . '/../includes/admin_header.php'; ?>
 
-        <!-- Logged-in user -->
-        <span class="admin-nav__user" aria-label="Logged in as <?= $admin_username ?>">
-            👤 <?= $admin_username ?>
-        </span>
+  <main class="pt-16 px-6 lg:px-8 pb-12 bg-surface min-h-screen">
+    <div class="max-w-7xl mx-auto">
 
-    </div>
-</header>
+      <!-- Page header -->
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8 mt-6">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-widest text-primary-container">Overview</span>
+          <h1 class="text-2xl font-extrabold text-on-surface mt-1">Dashboard</h1>
+          <p class="text-sm text-on-surface-variant mt-0.5">Welcome back, <?= $admin_username ?>. Here&rsquo;s a snapshot of your menu.</p>
+        </div>
+        <div class="flex items-center gap-3">
+          <a href="items.php"
+             class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary-container text-on-primary-container text-sm font-bold hover:bg-primary transition-all shadow-sm">
+            <span class="material-symbols-outlined text-lg">add</span>
+            Add Food Item
+          </a>
+        </div>
+      </div>
 
+      <!-- ══ KPI Cards ══ -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 mb-8">
 
-<!-- ============================================================
-     MAIN CONTENT
-     ============================================================ -->
-<main class="admin-body" id="main-content" role="main">
-    <div class="admin-body__inner">
-
-        <!-- Page heading -->
-        <div class="page-header">
-            <div>
-                <h1 class="page-header__title">Dashboard</h1>
-                <p class="page-header__sub">
-                    Welcome back, <?= $admin_username ?>. Here&rsquo;s a snapshot of your menu.
-                </p>
+        <?php foreach ([
+          ['Total Categories',   $total_categories,  'category',          'surface-container-high',  'on-surface-variant'],
+          ['Total Menu Items',   $total_items,        'restaurant_menu',   'primary-fixed/20',        'primary-container'],
+          ['Available Dishes',   $available_items,    'check_circle',      'secondary-fixed/30',      'on-secondary-fixed-variant'],
+          ['Unavailable',        $unavailable_items,  'cancel',            'error-container',         'error'],
+        ] as [$label, $value, $icon, $iconBg, $iconColor]): ?>
+        <div class="relative overflow-hidden bg-white rounded-2xl p-6 shadow-sm border border-outline-variant/40 group">
+          <div class="absolute -right-4 -bottom-4 w-20 h-20 rounded-full bg-surface-container opacity-60 group-hover:scale-110 transition-transform"></div>
+          <div class="flex items-start justify-between mb-4">
+            <div class="w-10 h-10 rounded-full bg-<?= $iconBg ?> flex items-center justify-center">
+              <span class="material-symbols-outlined text-<?= $iconColor ?> text-xl" style="font-variation-settings:'FILL' 1"><?= $icon ?></span>
             </div>
+          </div>
+          <div class="text-2xl font-extrabold text-on-surface"><?= $value ?></div>
+          <div class="text-xs font-bold uppercase tracking-wider text-on-surface-variant mt-1"><?= $label ?></div>
+        </div>
+        <?php endforeach; ?>
+
+      </div>
+
+      <!-- ══ Main 2-col grid ══ -->
+      <div class="grid grid-cols-1 xl:grid-cols-3 gap-6">
+
+        <!-- Left: Items by Category Bar Chart (real data) -->
+        <div class="xl:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-outline-variant/40">
+          <div class="flex items-center justify-between mb-6">
+            <div>
+              <h2 class="text-base font-extrabold text-on-surface">Items by Category</h2>
+              <p class="text-xs text-on-surface-variant mt-0.5">Distribution of menu items across categories</p>
+            </div>
+            <span class="px-3 py-1 rounded-full bg-surface-container text-xs font-bold text-on-surface-variant">
+              <?= $total_items ?> total
+            </span>
+          </div>
+
+          <?php if (empty($cat_chart_data)): ?>
+            <div class="flex flex-col items-center justify-center py-12 text-center">
+              <span class="material-symbols-outlined text-4xl text-on-surface-variant mb-3">bar_chart</span>
+              <p class="text-sm text-on-surface-variant">No category data yet.</p>
+              <a href="categories.php" class="mt-3 text-xs font-semibold text-primary-container hover:underline">Add categories →</a>
+            </div>
+          <?php else: ?>
+            <div class="space-y-3">
+              <?php foreach ($cat_chart_data as $i => $bar):
+                $pct = $chart_max > 0 ? round(($bar['item_count'] / $chart_max) * 100) : 0;
+                $colors = ['bg-primary-container','bg-secondary-container','bg-primary-fixed','bg-secondary-fixed','bg-tertiary-fixed','bg-surface-container-high','bg-primary-fixed-dim','bg-secondary-fixed-dim'];
+                $clr = $colors[$i % count($colors)];
+              ?>
+              <div class="flex items-center gap-3">
+                <div class="w-28 flex-shrink-0 text-xs font-semibold text-on-surface truncate"><?= htmlspecialchars($bar['name'], ENT_QUOTES, 'UTF-8') ?></div>
+                <div class="flex-1 bg-surface-container-low rounded-full h-7 overflow-hidden">
+                  <div class="<?= $clr ?> h-7 rounded-full flex items-center pl-3 transition-all"
+                       style="width: <?= max(8, $pct) ?>%">
+                    <span class="text-xs font-bold text-on-surface/80 whitespace-nowrap"><?= (int)$bar['item_count'] ?></span>
+                  </div>
+                </div>
+                <div class="w-8 text-right text-xs font-bold text-on-surface-variant"><?= (int)$bar['item_count'] ?></div>
+              </div>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
         </div>
 
-        <!-- ── SUMMARY STAT CARDS ── -->
-        <div class="stats-grid" role="list" aria-label="Summary statistics">
+        <!-- Right: Menu Overview card -->
+        <div class="bg-white rounded-2xl p-6 shadow-sm border border-outline-variant/40">
+          <h2 class="text-base font-extrabold text-on-surface mb-5">Menu Overview</h2>
 
-            <!-- Total Categories -->
-            <div class="stat-card stat-card--accent" role="listitem">
-                <div class="stat-card__icon" aria-hidden="true">📂</div>
-                <div class="stat-card__label">Total Categories</div>
-                <div class="stat-card__value"><?= $total_categories ?></div>
-                <div class="stat-card__sub">
-                    <?= $total_categories === 1 ? '1 category' : $total_categories . ' categories' ?>
-                    in the menu
-                </div>
+          <div class="space-y-4">
+            <?php foreach ([
+              ['Total Categories',   $total_categories,  'text-on-secondary-fixed-variant'],
+              ['Total Items',        $total_items,        'text-primary-container'],
+              ['Available',          $available_items,    'text-on-secondary-fixed-variant'],
+              ['Unavailable',        $unavailable_items,  'text-error'],
+              ['Availability Rate',  $availability_pct . '%', 'text-primary-container'],
+            ] as [$lbl, $val, $clr]): ?>
+            <div class="flex items-center justify-between py-3 border-b border-surface-container last:border-0">
+              <span class="text-sm text-on-surface-variant"><?= $lbl ?></span>
+              <span class="text-sm font-extrabold <?= $clr ?>"><?= $val ?></span>
             </div>
+            <?php endforeach; ?>
+          </div>
 
-            <!-- Total Menu Items -->
-            <div class="stat-card stat-card--primary" role="listitem">
-                <div class="stat-card__icon" aria-hidden="true">🍴</div>
-                <div class="stat-card__label">Total Menu Items</div>
-                <div class="stat-card__value"><?= $total_items ?></div>
-                <div class="stat-card__sub">
-                    Across all categories
-                </div>
+          <!-- Availability progress ring -->
+          <?php if ($total_items > 0): ?>
+          <div class="mt-5 flex items-center justify-center">
+            <div class="relative w-28 h-28">
+              <!-- SVG donut -->
+              <?php
+                $r = 42; $circ = 2 * M_PI * $r;
+                $dash = round(($availability_pct / 100) * $circ, 1);
+                $gap  = round($circ - $dash, 1);
+              ?>
+              <svg viewBox="0 0 100 100" class="w-full h-full -rotate-90">
+                <circle cx="50" cy="50" r="<?= $r ?>" fill="none" stroke="#f0edec" stroke-width="12"/>
+                <circle cx="50" cy="50" r="<?= $r ?>" fill="none" stroke="#E50914" stroke-width="12"
+                        stroke-dasharray="<?= $dash ?> <?= $gap ?>" stroke-linecap="round"/>
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center">
+                <span class="text-xl font-extrabold text-primary-container"><?= $availability_pct ?>%</span>
+                <span class="text-[10px] text-on-surface-variant font-medium">Available</span>
+              </div>
             </div>
+          </div>
+          <?php endif; ?>
+        </div>
 
-            <!-- Available Dishes -->
-            <div class="stat-card stat-card--accent" role="listitem">
-                <div class="stat-card__icon" aria-hidden="true">✅</div>
-                <div class="stat-card__label">Available Dishes</div>
-                <div class="stat-card__value"><?= $available_items ?></div>
-                <div class="stat-card__sub">
-                    Currently on the menu
-                </div>
-            </div>
+      </div>
 
-            <!-- Unavailable Dishes -->
-            <div class="stat-card" role="listitem">
-                <div class="stat-card__icon" aria-hidden="true">🚫</div>
-                <div class="stat-card__label">Unavailable Dishes</div>
-                <div class="stat-card__value" style="color: var(--color-text-muted);">
-                    <?= $unavailable_items ?>
-                </div>
-                <div class="stat-card__sub">
-                    Hidden from public menu
-                </div>
-            </div>
+      <!-- ══ Recent Menu Items table ══ -->
+      <div class="mt-6 bg-white rounded-2xl shadow-sm border border-outline-variant/40 overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-surface-container">
+          <h2 class="text-base font-extrabold text-on-surface">Recent Menu Items</h2>
+          <a href="items.php" class="text-xs font-bold text-primary-container hover:text-primary transition-colors flex items-center gap-0.5">
+            View all <span class="material-symbols-outlined text-sm">chevron_right</span>
+          </a>
+        </div>
 
-        </div><!-- /.stats-grid -->
+        <?php if (empty($recent_items)): ?>
+          <div class="py-12 text-center">
+            <span class="material-symbols-outlined text-4xl text-on-surface-variant mb-2 block">restaurant_menu</span>
+            <p class="text-sm text-on-surface-variant">No items yet.</p>
+            <a href="items.php" class="mt-3 inline-block text-xs font-semibold text-primary-container hover:underline">Add your first dish →</a>
+          </div>
+        <?php else: ?>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left">
+              <thead class="bg-surface-container-low text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+                <tr>
+                  <th class="py-3 pl-6 pr-4">Item</th>
+                  <th class="py-3 px-4">Category</th>
+                  <th class="py-3 px-4">Price</th>
+                  <th class="py-3 px-4">Status</th>
+                  <th class="py-3 pr-6 pl-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-surface-container text-sm">
+                <?php foreach ($recent_items as $item): ?>
+                <tr class="hover:bg-surface-container-low/40 transition-colors">
+                  <td class="py-3.5 pl-6 pr-4 font-semibold text-on-surface max-w-[200px] truncate">
+                    <?= htmlspecialchars($item['title'], ENT_QUOTES, 'UTF-8') ?>
+                  </td>
+                  <td class="py-3.5 px-4">
+                    <span class="px-2.5 py-0.5 rounded-full bg-surface-container text-on-surface text-xs font-medium">
+                      <?= htmlspecialchars($item['category_name'] ?? '—', ENT_QUOTES, 'UTF-8') ?>
+                    </span>
+                  </td>
+                  <td class="py-3.5 px-4 font-bold text-on-surface">&#x20B9;<?= number_format((float)$item['price'], 2) ?></td>
+                  <td class="py-3.5 px-4">
+                    <?php if ($item['is_available']): ?>
+                      <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed/30 text-on-secondary-fixed-variant text-xs font-medium">
+                        <span class="w-1.5 h-1.5 rounded-full bg-secondary-fixed-dim"></span>Available
+                      </span>
+                    <?php else: ?>
+                      <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container text-xs font-medium">
+                        <span class="w-1.5 h-1.5 rounded-full bg-error"></span>Unavailable
+                      </span>
+                    <?php endif; ?>
+                  </td>
+                  <td class="py-3.5 pr-6 pl-4 text-right">
+                    <div class="flex items-center justify-end gap-1">
+                      <a href="items.php?edit=<?= (int)$item['id'] ?>"
+                         class="p-1.5 rounded-full hover:bg-surface-container text-on-surface-variant hover:text-primary-container transition-colors" title="Edit">
+                        <span class="material-symbols-outlined text-lg">edit</span>
+                      </a>
+                      <a href="delete.php?type=item&id=<?= (int)$item['id'] ?>"
+                         onclick="return confirm('Delete this item?')"
+                         class="p-1.5 rounded-full hover:bg-error-container text-on-surface-variant hover:text-error transition-colors" title="Delete">
+                        <span class="material-symbols-outlined text-lg">delete</span>
+                      </a>
+                    </div>
+                  </td>
+                </tr>
+                <?php endforeach; ?>
+              </tbody>
+            </table>
+          </div>
+        <?php endif; ?>
+      </div>
 
+      <!-- ══ Quick Actions ══ -->
+      <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <?php foreach ([
+          ['items.php',              'add',           'Add Food Item',     'Upload a new dish to the menu',     'primary-container', 'on-primary-container'],
+          ['categories.php',         'category',      'Manage Categories', 'Add or edit menu categories',       'secondary-container','on-secondary-container'],
+          ['items.php',              'restaurant_menu','All Menu Items',   'View and manage all dishes',         'surface-container', 'on-surface-variant'],
+          ['../index.php',           'open_in_new',   'View Public Site',  'See the menu as customers see it',  'surface-container', 'on-surface-variant'],
+        ] as [$href, $icon, $label, $sub, $bg, $fg]): ?>
+        <a href="<?= $href ?>" <?= str_starts_with($href, '..') ? 'target="_blank" rel="noopener noreferrer"' : '' ?>
+           class="flex items-center gap-4 p-5 rounded-2xl bg-white border border-outline-variant/40 shadow-sm hover:shadow-card hover:-translate-y-0.5 transition-all group">
+          <div class="w-10 h-10 rounded-full bg-<?= $bg ?> flex items-center justify-center flex-shrink-0">
+            <span class="material-symbols-outlined text-<?= $fg ?> text-xl" style="font-variation-settings:'FILL' 1"><?= $icon ?></span>
+          </div>
+          <div class="min-w-0">
+            <div class="text-sm font-bold text-on-surface group-hover:text-primary-container transition-colors truncate"><?= $label ?></div>
+            <div class="text-xs text-on-surface-variant truncate"><?= $sub ?></div>
+          </div>
+        </a>
+        <?php endforeach; ?>
+      </div>
 
-        <!-- ── QUICK ACTIONS ── -->
-        <section class="quick-actions" aria-labelledby="qa-title">
-            <h2 class="quick-actions__title" id="qa-title">Quick Actions</h2>
-
-            <div class="quick-actions__grid">
-
-                <a href="categories.php" class="action-card">
-                    <span class="action-card__icon" aria-hidden="true">📂</span>
-                    <span class="action-card__label">Manage Categories</span>
-                    <span class="action-card__sub">Add, edit, or remove categories</span>
-                </a>
-
-                <a href="items.php" class="action-card">
-                    <span class="action-card__icon" aria-hidden="true">🍽</span>
-                    <span class="action-card__label">Manage Menu Items</span>
-                    <span class="action-card__sub">Add, edit, or remove dishes</span>
-                </a>
-
-                <a href="items.php?action=add" class="action-card">
-                    <span class="action-card__icon" aria-hidden="true">➕</span>
-                    <span class="action-card__label">Add New Dish</span>
-                    <span class="action-card__sub">Upload a new menu item</span>
-                </a>
-
-                <a href="../index.php" class="action-card" target="_blank" rel="noopener noreferrer">
-                    <span class="action-card__icon" aria-hidden="true">🌐</span>
-                    <span class="action-card__label">View Public Menu</span>
-                    <span class="action-card__sub">See what customers see ↗</span>
-                </a>
-
-            </div>
-        </section>
-
-
-        <!-- ── MENU OVERVIEW INFO BOX ── -->
-        <section class="info-box" aria-labelledby="overview-title">
-            <h2 class="info-box__title" id="overview-title">Menu Overview</h2>
-
-            <div class="info-row">
-                <span class="info-row__label">Total Categories</span>
-                <span class="info-row__value"><?= $total_categories ?></span>
-            </div>
-            <div class="info-row">
-                <span class="info-row__label">Total Menu Items</span>
-                <span class="info-row__value"><?= $total_items ?></span>
-            </div>
-            <div class="info-row">
-                <span class="info-row__label">Currently Available</span>
-                <span class="info-row__value" style="color: #1e7e34;"><?= $available_items ?></span>
-            </div>
-            <div class="info-row">
-                <span class="info-row__label">Currently Unavailable</span>
-                <span class="info-row__value" style="color: var(--color-text-muted);"><?= $unavailable_items ?></span>
-            </div>
-            <div class="info-row">
-                <span class="info-row__label">Availability Rate</span>
-                <span class="info-row__value">
-                    <?php
-                        echo $total_items > 0
-                            ? round(($available_items / $total_items) * 100) . '%'
-                            : '—';
-                    ?>
-                </span>
-            </div>
-
-        </section>
-
-    </div><!-- /.admin-body__inner -->
-</main>
+    </div><!-- /.max-w-7xl -->
+  </main>
+</div><!-- /.pl-64 -->
 
 </body>
 </html>

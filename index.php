@@ -1,443 +1,310 @@
 <?php
 /**
- * index.php — Public menu page
- * Stack: Plain PHP 8 + MySQLi  |  No frameworks
+ * index.php — PFC Homepage (Marketing Landing)
+ * Stitch: PFC Home design
+ * Stack: Plain PHP 8 + MySQLi | No frameworks
  */
-
-require_once __DIR__ . '/config/db.php'; // provides $conn
-
-/* ----------------------------------------------------------------
- * 1. SANITISE INPUTS
- * ---------------------------------------------------------------- */
-$active_cat = isset($_GET['category']) ? (int) $_GET['category'] : 0;
-$search_raw = isset($_GET['search'])   ? trim($_GET['search'])   : '';
-// Sanitised copies only used for display; binding handles SQL safety.
-$search_safe = htmlspecialchars($search_raw, ENT_QUOTES, 'UTF-8');
-
-/* ----------------------------------------------------------------
- * 2. FETCH CATEGORIES (for filter buttons)
- * ---------------------------------------------------------------- */
-$categories = [];
-$cat_stmt = $conn->prepare(
-    "SELECT id, name FROM categories ORDER BY name ASC"
-);
-if ($cat_stmt) {
-    $cat_stmt->execute();
-    $cat_result = $cat_stmt->get_result();
-    while ($row = $cat_result->fetch_assoc()) {
-        $categories[] = $row;
-    }
-    $cat_stmt->close();
-}
-
-/* ----------------------------------------------------------------
- * 3. BUILD MENU ITEMS QUERY WITH PREPARED STATEMENT
- *
- * Base: available items joined with their category name.
- * Optional filters: category_id and/or keyword search on title+description.
- * ---------------------------------------------------------------- */
-$sql = "SELECT
-            m.id,
-            m.title,
-            m.description,
-            m.price,
-            m.image_path,
-            c.name AS category_name
-        FROM menu_items m
-        JOIN categories c ON c.id = m.category_id
-        WHERE m.is_available = 1";
-
-$params      = [];   // values to bind
-$param_types = '';   // e.g. 'iss'
-
-if ($active_cat > 0) {
-    $sql          .= " AND m.category_id = ?";
-    $param_types  .= 'i';
-    $params[]      = $active_cat;
-}
-
-if ($search_raw !== '') {
-    $like          = '%' . $search_raw . '%';
-    $sql          .= " AND (m.title LIKE ? OR m.description LIKE ?)";
-    $param_types  .= 'ss';
-    $params[]      = $like;
-    $params[]      = $like;
-}
-
-$sql .= " ORDER BY c.name ASC, m.title ASC";
-
-$menu_items = [];
-$item_stmt  = $conn->prepare($sql);
-
-if ($item_stmt) {
-    if (!empty($params)) {
-        // Bind parameters dynamically using spread operator
-        $item_stmt->bind_param($param_types, ...$params);
-    }
-    $item_stmt->execute();
-    $item_result = $item_stmt->get_result();
-    while ($row = $item_result->fetch_assoc()) {
-        $menu_items[] = $row;
-    }
-    $item_stmt->close();
-}
-
-/* ----------------------------------------------------------------
- * 4. HELPERS
- * ---------------------------------------------------------------- */
-/**
- * Build a URL preserving the current GET params but overriding given keys.
- * Used to generate filter/search links without losing each other's state.
- */
-function menu_url(array $override = []): string
-{
-    $params = array_merge($_GET, $override);
-    // Remove empty / zero values so URLs stay clean
-    $params = array_filter($params, fn($v) => $v !== '' && $v !== '0' && $v !== 0);
-    return 'index.php' . (!empty($params) ? '?' . http_build_query($params) : '');
-}
+require_once __DIR__ . '/config/db.php';
 
 $h = fn(string $str): string => htmlspecialchars($str, ENT_QUOTES, 'UTF-8');
 
+/* ── Fetch categories for carousel ── */
+$categories = [];
+$cat_stmt = $conn->prepare("SELECT id, name FROM categories ORDER BY name ASC");
+if ($cat_stmt) {
+    $cat_stmt->execute();
+    $cat_result = $cat_stmt->get_result();
+    while ($row = $cat_result->fetch_assoc()) $categories[] = $row;
+    $cat_stmt->close();
+}
+
+/* ── Fetch top 4 available items (Popular Dishes) ── */
+$popular = [];
+$pop_stmt = $conn->prepare(
+    "SELECT m.id, m.title, m.description, m.price, m.image_path, c.name AS category_name
+     FROM menu_items m JOIN categories c ON c.id = m.category_id
+     WHERE m.is_available = 1 ORDER BY m.id DESC LIMIT 4"
+);
+if ($pop_stmt) {
+    $pop_stmt->execute();
+    $pop_result = $pop_stmt->get_result();
+    while ($row = $pop_result->fetch_assoc()) $popular[] = $row;
+    $pop_stmt->close();
+}
+
+/* Category emojis fallback */
+$cat_emojis = ['🍔','🍕','🍗','🌮','🍝','🥗','🥤','🍜','🍛','🥪'];
+
+$pageTitle = 'PFC — Fresh Food Delivered Fast';
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Our Menu — PFC Restaurant</title>
-    <link rel="stylesheet" href="css/style.css">
+<?php require_once __DIR__ . '/includes/head.php'; ?>
 </head>
-<body>
+<body class="bg-surface font-sans text-on-surface">
 
-<!-- ============================================================
-     NAVIGATION BAR
-     ============================================================ -->
-<header class="site-nav" role="banner">
-    <div class="site-nav__inner">
+<?php require_once __DIR__ . '/includes/nav.php'; ?>
 
-        <a href="index.php" class="site-nav__brand">
-            <span class="site-nav__title">🍽 PFC Restaurant</span>
+<!-- ======================================================
+     HERO SECTION
+     ====================================================== -->
+<section class="relative min-h-[85vh] flex items-center justify-center overflow-hidden bg-canvas pt-16">
+
+  <!-- Background blobs -->
+  <div class="absolute top-0 right-0 w-96 h-96 rounded-full bg-primary-container/10 blur-3xl pointer-events-none"></div>
+  <div class="absolute bottom-0 left-0 w-72 h-72 rounded-full bg-secondary-container/20 blur-3xl pointer-events-none"></div>
+
+  <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20 lg:py-28 text-center">
+
+    <!-- Eyebrow pill -->
+    <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-secondary-container/30 border border-secondary-container mb-6">
+      <span class="w-2 h-2 rounded-full bg-secondary-fixed-dim animate-pulse"></span>
+      <span class="text-xs font-bold text-on-secondary-container uppercase tracking-widest">Now Delivering Fresh Meals</span>
+    </div>
+
+    <!-- Headline -->
+    <h1 class="text-4xl sm:text-5xl lg:text-[64px] font-extrabold text-on-surface leading-tight lg:leading-[1.1] tracking-tight mb-6">
+      Freshly Crafted Food,<br>
+      <span class="text-primary-container">Delivered Fast</span>
+    </h1>
+
+    <p class="text-on-surface-variant text-lg sm:text-xl max-w-2xl mx-auto mb-10 leading-relaxed">
+      From signature burgers to crispy sides and chilled beverages &mdash; every item freshly prepared when you order.
+    </p>
+
+    <!-- CTA Buttons -->
+    <div class="flex flex-col sm:flex-row items-center justify-center gap-4">
+      <a href="menu.php"
+         class="inline-flex items-center gap-2 px-8 py-4 rounded-full bg-primary-container text-on-primary-container font-bold text-base hover:bg-primary transition-all shadow-lg hover:shadow-xl hover:-translate-y-0.5">
+        <span class="material-symbols-outlined text-xl" style="font-variation-settings:'FILL' 1">restaurant_menu</span>
+        Browse Our Menu
+      </a>
+      <a href="about.php"
+         class="inline-flex items-center gap-2 px-8 py-4 rounded-full bg-white text-on-surface font-bold text-base border border-outline-variant hover:bg-surface-container-low transition-all">
+        Our Story
+        <span class="material-symbols-outlined text-xl">arrow_forward</span>
+      </a>
+    </div>
+
+    <!-- Stats bar -->
+    <div class="mt-16 grid grid-cols-2 sm:grid-cols-4 gap-4 max-w-3xl mx-auto">
+      <?php foreach ([
+        ['50+', 'Menu Items'],
+        ['1200+', 'Happy Customers'],
+        ['99.4%', 'On-Time Service'],
+        ['4.9/5', 'Customer Rating'],
+      ] as [$num, $lbl]): ?>
+      <div class="bg-white rounded-2xl px-4 py-5 shadow-sm text-center">
+        <div class="text-2xl font-extrabold text-primary-container"><?= $num ?></div>
+        <div class="text-xs text-on-surface-variant font-medium mt-1"><?= $lbl ?></div>
+      </div>
+      <?php endforeach; ?>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================
+     CATEGORIES CAROUSEL
+     ====================================================== -->
+<?php if (!empty($categories)): ?>
+<section class="py-16 bg-white">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="flex items-end justify-between mb-8">
+      <div>
+        <span class="text-xs font-bold uppercase tracking-widest text-primary-container">What We Serve</span>
+        <h2 class="text-2xl sm:text-3xl font-extrabold text-on-surface mt-1">Browse by Category</h2>
+      </div>
+      <a href="menu.php" class="hidden sm:flex items-center gap-1 text-sm font-semibold text-primary-container hover:text-primary transition-colors">
+        View all <span class="material-symbols-outlined text-base">chevron_right</span>
+      </a>
+    </div>
+    <div class="flex flex-wrap gap-3">
+      <?php foreach ($categories as $i => $cat): ?>
+      <a href="menu.php?category=<?= (int)$cat['id'] ?>"
+         class="flex items-center gap-2.5 px-5 py-3 rounded-full bg-surface-container hover:bg-secondary-container/30 hover:text-on-secondary-container border border-outline-variant transition-all group font-medium text-sm">
+        <span class="text-xl"><?= $cat_emojis[$i % count($cat_emojis)] ?></span>
+        <?= $h($cat['name']) ?>
+        <span class="material-symbols-outlined text-sm text-on-surface-variant group-hover:text-on-secondary-container transition-colors">arrow_forward</span>
+      </a>
+      <?php endforeach; ?>
+    </div>
+  </div>
+</section>
+<?php endif; ?>
+
+<!-- ======================================================
+     PROMO BANNERS
+     ====================================================== -->
+<section class="py-14 bg-canvas">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+
+      <!-- Banner 1 — Gold -->
+      <div class="relative overflow-hidden rounded-2xl bg-secondary-container p-8 flex flex-col justify-between min-h-[180px]">
+        <div class="absolute -right-6 -bottom-6 text-[100px] leading-none opacity-20">🌟</div>
+        <span class="text-xs font-bold uppercase tracking-widest text-on-secondary-container">Limited Offer</span>
+        <div>
+          <div class="text-3xl font-extrabold text-on-secondary-container mb-1">Buy 1 Get 1</div>
+          <p class="text-sm text-on-secondary-container/80">On selected combos every weekend.</p>
+        </div>
+        <a href="menu.php" class="inline-flex items-center gap-1 mt-4 text-sm font-bold text-on-secondary-container border-b border-on-secondary-container/40 w-fit">
+          Order Now <span class="material-symbols-outlined text-sm">arrow_forward</span>
         </a>
+      </div>
 
-        <!-- Hamburger (mobile) — toggled by tiny inline JS at bottom -->
-        <button
-            class="nav-toggle"
-            id="navToggle"
-            aria-label="Toggle navigation"
-            aria-expanded="false"
-            aria-controls="navLinks"
-        >
-            <span class="nav-toggle__bar"></span>
-            <span class="nav-toggle__bar"></span>
-            <span class="nav-toggle__bar"></span>
-        </button>
+      <!-- Banner 2 — White -->
+      <div class="relative overflow-hidden rounded-2xl bg-white border border-outline-variant p-8 flex flex-col justify-between min-h-[180px] shadow-sm">
+        <div class="absolute -right-6 -bottom-6 text-[100px] leading-none opacity-10">🔥</div>
+        <span class="text-xs font-bold uppercase tracking-widest text-primary-container">Flash Deal</span>
+        <div>
+          <div class="text-3xl font-extrabold text-on-surface mb-1">15% Off</div>
+          <p class="text-sm text-on-surface-variant">Your first order of the day, every weekday.</p>
+        </div>
+        <a href="menu.php" class="inline-flex items-center gap-1 mt-4 text-sm font-bold text-primary-container border-b border-primary-container/30 w-fit">
+          Grab Deal <span class="material-symbols-outlined text-sm">arrow_forward</span>
+        </a>
+      </div>
 
-        <nav id="navLinks" class="site-nav__links" role="navigation" aria-label="Main navigation">
-            <a href="index.php"
-               class="nav-link<?= ($active_cat === 0 && $search_raw === '') ? ' active' : '' ?>"
-               aria-current="<?= ($active_cat === 0 && $search_raw === '') ? 'page' : 'false' ?>"
-            >Menu</a>
-            <a href="about.php" class="nav-link">About</a>
-            <a href="contact.php" class="nav-link">Contact</a>
-            <a href="admin/login.php" class="nav-link">Admin</a>
-        </nav>
+      <!-- Banner 3 — Red -->
+      <div class="relative overflow-hidden rounded-2xl bg-primary-container p-8 flex flex-col justify-between min-h-[180px]">
+        <div class="absolute -right-6 -bottom-6 text-[100px] leading-none opacity-20">🍕</div>
+        <span class="text-xs font-bold uppercase tracking-widest text-on-primary-container/80">Weekend Special</span>
+        <div>
+          <div class="text-3xl font-extrabold text-on-primary-container mb-1">20% Off</div>
+          <p class="text-sm text-on-primary-container/80">On all family meal boxes this weekend.</p>
+        </div>
+        <a href="menu.php" class="inline-flex items-center gap-1 mt-4 text-sm font-bold text-on-primary-container border-b border-on-primary-container/40 w-fit">
+          See Menu <span class="material-symbols-outlined text-sm">arrow_forward</span>
+        </a>
+      </div>
 
     </div>
-</header>
-
-
-<!-- ============================================================
-     HERO
-     ============================================================ -->
-<section class="page-hero" aria-label="Restaurant menu hero">
-    <div class="container">
-        <span class="page-hero__eyebrow">Freshly Prepared Daily</span>
-        <h1 class="page-hero__title">PFC Restaurant Menu</h1>
-        <p class="page-hero__sub">Crispy classics, signature wraps, sides &amp; chilled beverages.</p>
-    </div>
+  </div>
 </section>
 
-
-<!-- ============================================================
-     SEARCH BAR
-     ============================================================ -->
-<section class="search-section" aria-label="Search menu">
-    <div class="search-section__inner">
-
-        <form
-            class="search-form"
-            method="GET"
-            action="index.php"
-            role="search"
-            aria-label="Search dishes"
-        >
-            <?php if ($active_cat > 0): ?>
-                <!-- Preserve active category while searching -->
-                <input type="hidden" name="category" value="<?= $h((string) $active_cat) ?>">
-            <?php endif; ?>
-
-            <label for="searchInput" class="sr-only">Search dishes</label>
-            <input
-                id="searchInput"
-                class="search-input"
-                type="search"
-                name="search"
-                value="<?= $search_safe ?>"
-                placeholder="Search by name or description…"
-                autocomplete="off"
-                aria-label="Search dishes by name or description"
-            >
-            <button class="btn btn-primary" type="submit">Search</button>
-
-            <?php if ($search_raw !== ''): ?>
-                <a
-                    href="<?= $h(menu_url(['search' => ''])) ?>"
-                    class="btn btn-secondary"
-                    aria-label="Clear search"
-                >Clear</a>
-            <?php endif; ?>
-        </form>
-
-        <?php if ($search_raw !== ''): ?>
-            <p class="text-small text-muted" role="status" aria-live="polite">
-                Results for: <strong><?= $search_safe ?></strong>
-                (<?= count($menu_items) ?> found)
-            </p>
-        <?php endif; ?>
-
+<!-- ======================================================
+     POPULAR DISHES (real DB data)
+     ====================================================== -->
+<?php if (!empty($popular)): ?>
+<section class="py-16 bg-white">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="flex items-end justify-between mb-8">
+      <div>
+        <span class="text-xs font-bold uppercase tracking-widest text-primary-container">From Our Kitchen</span>
+        <h2 class="text-2xl sm:text-3xl font-extrabold text-on-surface mt-1">Popular Dishes</h2>
+      </div>
+      <a href="menu.php" class="hidden sm:flex items-center gap-1 text-sm font-semibold text-primary-container hover:text-primary transition-colors">
+        Full Menu <span class="material-symbols-outlined text-base">chevron_right</span>
+      </a>
     </div>
-</section>
 
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <?php foreach ($popular as $item):
+        $img_file = !empty($item['image_path']) ? basename((string)$item['image_path']) : '';
+        $has_img  = $img_file !== '' && is_file(__DIR__ . '/uploads/' . $img_file);
+      ?>
+      <article class="bg-surface-container-lowest rounded-2xl overflow-hidden shadow-sm hover:shadow-card transition-all hover:-translate-y-1 group">
+        <!-- Image -->
+        <div class="relative h-44 bg-surface-container overflow-hidden">
+          <?php if ($has_img): ?>
+            <img src="<?= $h('uploads/' . $img_file) ?>"
+                 alt="<?= $h($item['title']) ?>"
+                 loading="lazy"
+                 class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+          <?php else: ?>
+            <div class="w-full h-full flex items-center justify-center">
+              <span class="text-6xl">🍽</span>
+            </div>
+          <?php endif; ?>
+          <!-- Category badge -->
+          <span class="absolute top-3 left-3 px-2.5 py-0.5 rounded-full bg-white/90 text-xs font-bold text-on-surface backdrop-blur-sm">
+            <?= $h($item['category_name']) ?>
+          </span>
+        </div>
 
-<!-- ============================================================
-     CATEGORY FILTER BUTTONS
-     ============================================================ -->
-<section class="filter-section" aria-label="Filter by category">
-    <div class="filter-section__inner">
-
-        <!-- "All" button -->
-        <a
-            href="<?= $h(menu_url(['category' => ''])) ?>"
-            class="filter-btn<?= $active_cat === 0 ? ' active' : '' ?>"
-            <?= $active_cat === 0 ? 'aria-current="true"' : '' ?>
-        >All</a>
-
-        <?php foreach ($categories as $cat): ?>
-            <a
-                href="<?= $h(menu_url(['category' => $cat['id']])) ?>"
-                class="filter-btn<?= $active_cat === (int) $cat['id'] ? ' active' : '' ?>"
-                <?= $active_cat === (int) $cat['id'] ? 'aria-current="true"' : '' ?>
-            ><?= $h($cat['name']) ?></a>
-        <?php endforeach; ?>
-
-    </div>
-</section>
-
-
-<!-- ============================================================
-     MENU ITEM CARD GRID
-     ============================================================ -->
-<main class="menu-section" id="main-content" aria-label="Menu items">
-    <div class="menu-section__inner">
-
-        <?php
-            $heading = 'All Dishes';
-            if ($active_cat > 0) {
-                foreach ($categories as $cat) {
-                    if ((int) $cat['id'] === $active_cat) {
-                        $heading = $h($cat['name']);
-                        break;
-                    }
-                }
-            }
-            if ($search_raw !== '') {
-                $heading = 'Search: ' . $search_safe;
-            }
-        ?>
-        <div class="menu-section__header">
-            <h2 class="menu-section__heading"><?= $heading ?></h2>
-            <span class="menu-section__count">
-                <?= count($menu_items) ?> <?= count($menu_items) === 1 ? 'dish' : 'dishes' ?>
+        <!-- Body -->
+        <div class="p-4">
+          <h3 class="font-bold text-on-surface text-sm leading-tight mb-1 line-clamp-1"><?= $h($item['title']) ?></h3>
+          <?php if (!empty($item['description'])): ?>
+            <p class="text-xs text-on-surface-variant mb-3 line-clamp-2"><?= $h($item['description']) ?></p>
+          <?php endif; ?>
+          <div class="flex items-center justify-between mt-auto">
+            <span class="text-base font-extrabold text-primary-container">
+              &#x20B9;<?= $h(number_format((float)$item['price'], 2)) ?>
             </span>
+            <a href="menu.php"
+               class="text-xs font-bold text-on-surface-variant hover:text-primary-container transition-colors flex items-center gap-0.5">
+              View <span class="material-symbols-outlined text-sm">arrow_forward</span>
+            </a>
+          </div>
         </div>
-
-        <div class="menu-grid" role="list">
-
-            <?php if (empty($menu_items)): ?>
-                <div class="menu-empty" role="listitem">
-                    <?php if ($search_raw !== ''): ?>
-                        <p>No dishes found for &ldquo;<?= $search_safe ?>&rdquo;.</p>
-                        <a href="index.php" class="btn btn-secondary" style="margin-top:16px">View all dishes</a>
-                    <?php else: ?>
-                        <p>No dishes available right now. Please check back soon!</p>
-                    <?php endif; ?>
-                </div>
-
-            <?php else: ?>
-                <?php foreach ($menu_items as $item): ?>
-                    <?php
-                        $img_file = !empty($item['image_path']) ? basename((string) $item['image_path']) : '';
-                        $has_img  = $img_file !== '' && is_file(__DIR__ . '/uploads/' . $img_file);
-                    ?>
-                    <article class="menu-card" role="listitem">
-
-                        <!-- Dish image -->
-                        <div class="menu-card__img-wrap">
-                            <?php if ($has_img): ?>
-                                <img
-                                    class="menu-card__img"
-                                    src="<?= $h('uploads/' . $img_file) ?>"
-                                    alt="<?= $h($item['title']) ?>"
-                                    loading="lazy"
-                                    width="400"
-                                    height="300"
-                                >
-                            <?php else: ?>
-                                <div class="menu-card__img-placeholder" aria-label="No image available">
-                                    <span class="menu-card__placeholder-icon" aria-hidden="true">🍽</span>
-                                    <span>Freshly Prepared</span>
-                                </div>
-                            <?php endif; ?>
-                        </div>
-
-                        <!-- Card content -->
-                        <div class="menu-card__body">
-
-                            <span class="menu-card__category">
-                                <?= $h($item['category_name']) ?>
-                            </span>
-
-                            <h3 class="menu-card__title">
-                                <?= $h($item['title']) ?>
-                            </h3>
-
-                            <?php if (!empty($item['description'])): ?>
-                                <p class="menu-card__desc">
-                                    <?= $h($item['description']) ?>
-                                </p>
-                            <?php endif; ?>
-
-                            <div class="menu-card__footer">
-                                <span class="menu-card__price">
-                                    &#x20B9;<?= $h(number_format((float) $item['price'], 2)) ?>
-                                </span>
-                                <span class="menu-card__avail">Available</span>
-                            </div>
-
-                        </div>
-                    </article>
-                <?php endforeach; ?>
-            <?php endif; ?>
-
-        </div><!-- /.menu-grid -->
-    </div><!-- /.menu-section__inner -->
-</main>
-
-
-<!-- ============================================================
-     INSIDE PFC RESTAURANT — PHOTO SHOWCASE
-     ============================================================ -->
-<?php
-$showcase_photos = [
-    [
-        'file'    => 'pfc-dining.jpg',
-        'icon'    => '🪑',
-        'title'   => 'Warm & Inviting Dining',
-        'caption' => 'Bright, comfortable seating designed for quick lunches and relaxed family dinners.',
-    ],
-    [
-        'file'    => 'pfc-kitchen.jpg',
-        'icon'    => '🔥',
-        'title'   => 'Freshly Cooked to Order',
-        'caption' => 'Every crispy patty, wrap, and batch of peri-peri fries is prepared hot on demand.',
-    ],
-    [
-        'file'    => 'pfc-beverages.jpg',
-        'icon'    => '🥤',
-        'title'   => 'Chilled Shakes & Desserts',
-        'caption' => 'Hand-blended cold coffee and creamy sundaes crafted to pair with any meal.',
-    ],
-];
-?>
-<section class="showcase-section" aria-labelledby="showcase-title">
-    <div class="showcase-section__inner">
-        <div class="showcase-section__header">
-            <span class="showcase-section__eyebrow">Our Space &amp; Craft</span>
-            <h2 class="menu-section__heading" id="showcase-title">Inside PFC Restaurant</h2>
-            <p class="showcase-section__sub">
-                A look inside our kitchen, dining area, and signature favourites.
-            </p>
-        </div>
-
-        <div class="showcase-grid" role="list">
-            <?php foreach ($showcase_photos as $photo): ?>
-                <?php
-                    $photo_file = basename($photo['file']);
-                    $has_photo  = is_file(__DIR__ . '/uploads/' . $photo_file);
-                ?>
-                <article class="showcase-card" role="listitem">
-                    <div class="showcase-card__img-wrap">
-                        <?php if ($has_photo): ?>
-                            <img
-                                class="showcase-card__img"
-                                src="<?= $h('uploads/' . $photo_file) ?>"
-                                alt="<?= $h($photo['title']) ?>"
-                                loading="lazy"
-                                width="480"
-                                height="320"
-                            >
-                        <?php else: ?>
-                            <div class="showcase-card__placeholder" aria-label="<?= $h($photo['title']) ?>">
-                                <span class="showcase-card__placeholder-icon" aria-hidden="true"><?= $photo['icon'] ?></span>
-                                <span><?= $h($photo['title']) ?></span>
-                            </div>
-                        <?php endif; ?>
-                    </div>
-                    <div class="showcase-card__body">
-                        <h3 class="showcase-card__title"><?= $h($photo['title']) ?></h3>
-                        <p class="showcase-card__caption"><?= $h($photo['caption']) ?></p>
-                    </div>
-                </article>
-            <?php endforeach; ?>
-        </div>
+      </article>
+      <?php endforeach; ?>
     </div>
+  </div>
+</section>
+<?php endif; ?>
+
+<!-- ======================================================
+     TESTIMONIALS (static)
+     ====================================================== -->
+<section class="py-16 bg-canvas">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="text-center mb-10">
+      <span class="text-xs font-bold uppercase tracking-widest text-primary-container">Reviews</span>
+      <h2 class="text-2xl sm:text-3xl font-extrabold text-on-surface mt-1">What Our Customers Say</h2>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <?php foreach ([
+        ['Priya S.', 'The burgers here are absolutely incredible! Crispy, juicy, and so flavourful. Best fast food in town.', '4.9'],
+        ['Rahul M.', 'Super fast service and always fresh. The peri-peri fries are my go-to every single visit.', '5.0'],
+        ['Anjali K.', 'Love the quality and variety. The cold coffee is a perfect pairing with their combo meals!', '4.8'],
+      ] as [$name, $review, $rating]): ?>
+      <div class="bg-white rounded-2xl p-6 shadow-sm border border-outline-variant">
+        <div class="flex items-center gap-1 mb-3">
+          <?php for ($s = 0; $s < 5; $s++): ?>
+          <span class="material-symbols-outlined text-secondary-container text-base" style="font-variation-settings:'FILL' 1">star</span>
+          <?php endfor; ?>
+          <span class="text-xs font-bold text-on-surface-variant ml-1"><?= $rating ?></span>
+        </div>
+        <p class="text-sm text-on-surface-variant leading-relaxed mb-4">&ldquo;<?= $review ?>&rdquo;</p>
+        <div class="flex items-center gap-2">
+          <div class="w-8 h-8 rounded-full bg-secondary-container flex items-center justify-center">
+            <span class="text-xs font-bold text-on-secondary-container"><?= substr($name, 0, 1) ?></span>
+          </div>
+          <span class="text-sm font-semibold text-on-surface"><?= $name ?></span>
+        </div>
+      </div>
+      <?php endforeach; ?>
+    </div>
+  </div>
 </section>
 
-
-<!-- ============================================================
-     FOOTER
-     ============================================================ -->
-<footer class="site-footer" role="contentinfo">
-    <div class="site-footer__inner">
-        <p class="site-footer__copy">
-            &copy; <?= date('Y') ?> PFC Restaurant &mdash; CSE56D College Project
-        </p>
-        <div class="flex-row gap-4">
-            <a href="index.php" class="text-small" style="color: var(--color-text-muted);">Menu</a>
-            <a href="about.php" class="text-small" style="color: var(--color-text-muted);">About</a>
-            <a href="contact.php" class="text-small" style="color: var(--color-text-muted);">Contact</a>
-            <a href="admin/login.php" class="text-small" style="color: var(--color-text-muted);">Admin Panel</a>
-        </div>
+<!-- ======================================================
+     GOLDEN CTA BANNER
+     ====================================================== -->
+<section class="py-16 bg-white">
+  <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="relative overflow-hidden rounded-3xl bg-secondary-container p-10 sm:p-14 text-center">
+      <div class="absolute -top-10 -left-10 w-40 h-40 rounded-full bg-secondary-fixed-dim/30 blur-2xl pointer-events-none"></div>
+      <div class="absolute -bottom-10 -right-10 w-40 h-40 rounded-full bg-secondary-fixed-dim/30 blur-2xl pointer-events-none"></div>
+      <span class="text-xs font-bold uppercase tracking-widest text-on-secondary-container/70">Ready to Order?</span>
+      <h2 class="text-3xl sm:text-4xl font-extrabold text-on-secondary-container mt-2 mb-4">
+        Great Food, Every Single Time
+      </h2>
+      <p class="text-on-secondary-container/80 text-base mb-8 max-w-lg mx-auto">
+        Browse our full menu and discover your new favourite dish today.
+      </p>
+      <a href="menu.php"
+         class="inline-flex items-center gap-2 px-8 py-4 rounded-full bg-on-secondary-container text-secondary-container font-bold text-base hover:opacity-90 transition-all shadow-lg">
+        <span class="material-symbols-outlined text-xl" style="font-variation-settings:'FILL' 1">restaurant_menu</span>
+        Explore the Full Menu
+      </a>
     </div>
-</footer>
+  </div>
+</section>
 
-
-<!-- ============================================================
-     INLINE SCRIPT — mobile nav toggle (plain JS, no libraries)
-     ============================================================ -->
-<script>
-(function () {
-    var btn   = document.getElementById('navToggle');
-    var links = document.getElementById('navLinks');
-    if (!btn || !links) return;
-
-    btn.addEventListener('click', function () {
-        var open = links.classList.toggle('open');
-        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    });
-})();
-</script>
-
+<?php require_once __DIR__ . '/includes/footer.php'; ?>
 </body>
 </html>
